@@ -9,6 +9,7 @@ import { auth } from "./config/auth.js";
 import { handleStripeWebhook } from "./controllers/paymentController.js";
 import listingRoutes from "./routes/listingRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
+import orderRoutes from "./routes/orderRoutes.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -54,6 +55,7 @@ app.get("/api/health", (req, res) => {
 // TODO: Mount routes here (categories, listings, orders, reviews, seller-apps, ai, admin)
 app.use("/api/listings", listingRoutes);
 app.use("/api/users", userRoutes);
+app.use("/api/orders", orderRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ message: "Route not found" });
