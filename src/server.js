@@ -7,6 +7,8 @@ import { toNodeHandler } from "better-auth/node";
 import { connectDB } from "./config/db.js";
 import { auth } from "./config/auth.js";
 import { handleStripeWebhook } from "./controllers/paymentController.js";
+import listingRoutes from "./routes/listingRoutes.js";
+import userRoutes from "./routes/userRoutes.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -50,6 +52,8 @@ app.get("/api/health", (req, res) => {
 });
 
 // TODO: Mount routes here (categories, listings, orders, reviews, seller-apps, ai, admin)
+app.use("/api/listings", listingRoutes);
+app.use("/api/users", userRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ message: "Route not found" });
