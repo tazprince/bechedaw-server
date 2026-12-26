@@ -1,5 +1,6 @@
 import { Listing } from "../models/Listing.js";
 import { Category } from "../models/Category.js";
+import { Order } from "../models/Order.js";
 
 function toSlug(text = "") {
   return `${text
@@ -134,6 +135,86 @@ export async function createListing(req, res, next) {
     });
 
     res.status(201).json({ listing });
+  } catch (err) {
+    next(err);
+  }
+}
+export async function updateListing(req, res, next) {
+  try {
+    const listing = await Listing.findById(req.params.id);
+
+    if (!listing) {
+      return res.status(404).json({ message: "Listing not found" });
+    }
+
+    const isOwner =
+      String(listing.seller) === String(req.user._id);
+
+    if (!isOwner && req.user.role !== "admin") {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const allowedFields = [
+      "title",
+      "description",
+      "price",
+      "category",
+      "images",
+      "condition",
+      "stock",
+      "location",
+      "tags",
+    ];
+
+    for (const key of allowedFields) {
+      if (req.body[key] !== undefined) {
+        listing[key] =
+          key === "price" || key === "stock"
+            ? Number(req.body[key])
+            : req.body[key];
+      }
+    }
+
+    await listing.save();
+
+    return res.json({ listing });
+  } catch (err) {
+    next(err);
+  }
+}
+export async function deleteListingSafe(req, res, next) {
+  try {
+    const listing = await Listing.findById(req.params.id);
+
+    if (!listing) {
+      return res.status(404).json({ message: "Listing not found" });
+    }
+
+    const isOwner =
+      String(listing.seller) === String(req.user._id);
+
+    if (!isOwner && req.user.role !== "admin") {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const hasOrders = await Order.exists({
+      listing: listing._id,
+    });
+
+    if (hasOrders) {
+      listing.status = "archived";
+
+      await listing.save();
+
+      return res.json({
+        archived: true,
+        listing,
+      });
+    }
+
+    await listing.deleteOne();
+
+    return res.json({ deleted: true });
   } catch (err) {
     next(err);
   }
