@@ -3,7 +3,12 @@ import { Listing } from "../models/Listing.js";
 
 export async function generateListingDraft(req, res, next) {
   try {
-    const { title, condition = "used", location = "Dhaka", notes = "" } = req.body;
+    const {
+      title,
+      condition = "used",
+      location = "Dhaka",
+      notes = "",
+    } = req.body;
     if (!title?.trim()) {
       return res.status(400).json({ message: "title is required" });
     }
@@ -13,7 +18,8 @@ export async function generateListingDraft(req, res, next) {
       return res.status(503).json({
         message: "GEMINI_API_KEY is not configured",
         fallback: {
-          description: `${title.trim()} (${condition}) available in ${location}. ${notes}`.trim(),
+          description:
+            `${title.trim()} (${condition}) available in ${location}. ${notes}`.trim(),
           tags: [condition.toLowerCase(), location.toLowerCase()],
         },
       });
@@ -26,7 +32,7 @@ Location: ${location}
 Notes: ${notes}`;
 
     const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model: "gemini-3.5-flash-lite",
       contents: prompt,
       config: { responseMimeType: "application/json" },
     });
@@ -62,7 +68,8 @@ export async function shoppingAssistant(req, res, next) {
     const ai = getGeminiClient();
     if (!ai) {
       return res.status(200).json({
-        reply: "AI key সেট নেই, তবে বাজেট/ক্যাটাগরি অনুযায়ী নিচের লিস্টিংগুলো দেখতে পারেন।",
+        reply:
+          "AI key সেট নেই, তবে বাজেট/ক্যাটাগরি অনুযায়ী নিচের লিস্টিংগুলো দেখতে পারেন।",
         recommendations: candidates.slice(0, 4),
       });
     }
@@ -73,7 +80,7 @@ Budget BDT: ${budgetBDT || "any"}
 Available listings JSON: ${JSON.stringify(candidates)}`;
 
     const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model: "gemini-3.5-flash-lite",
       contents: prompt,
     });
 

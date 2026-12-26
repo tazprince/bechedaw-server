@@ -3,8 +3,8 @@ import { User } from "../models/User.js";
 
 const jwks = createRemoteJWKSet(
   new URL(
-    process.env.BETTER_AUTH_JWKS_URL || "http://localhost:5000/api/auth/jwks"
-  )
+    process.env.BETTER_AUTH_JWKS_URL || "http://localhost:5000/api/auth/jwks",
+  ),
 );
 
 export async function verifyJWT(req, res, next) {
