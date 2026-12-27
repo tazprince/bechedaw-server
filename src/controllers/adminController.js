@@ -81,6 +81,19 @@ export async function getSellerApplications(req, res, next) {
   }
 }
 
+export async function getAdminUsers(req, res, next) {
+  try {
+    const users = await User.find()
+      .select("-__v")
+      .sort({ createdAt: -1 })
+      .lean();
+
+    res.json({ users });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function getAdminListings(req, res, next) {
   try {
     const listings = await Listing.find()
@@ -140,15 +153,74 @@ export async function reviewSellerApplication(req, res, next) {
 
 export async function toggleBanUser(req, res, next) {
   try {
-    const { isBanned } = req.body;
-    const user = await User.findByIdAndUpdate(
-      req.params.id,
-      { isBanned: Boolean(isBanned) },
-      { returnDocument: "after" }
-    ).select("-__v");
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const target = await User.findById(req.params.id);
+    if (!target) {
+      return res.status(404).json({ message: "User not found" });
+    }
 
-    if (!user) return res.status(404).json({ message: "User not found" });
-    res.json({ user });
+    if (target.role === "admin") {
+      return res
+        .status(403)
+        .json({ message: "Cannot ban an admin account" });
+    }
+
+    const nextBanned =
+      typeof body.isBanned === "boolean" ? body.isBanned : !target.isBanned;
+
+    target.isBanned = nextBanned;
+    target.bannedAt = nextBanned ? new Date() : null;
+    target.banReason = nextBanned
+      ? String(body.reason || body.banReason || "Blocked by admin").trim()
+      : "";
+
+    await target.save();
+
+    const safeUser = target.toObject();
+    delete safeUser.__v;
+
+    res.json({ user: safeUser });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function promoteUserToSeller(req, res, next) {
+  try {
+    const target = await User.findById(req.params.id);
+    if (!target) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    if (target.role === "admin") {
+      return res
+        .status(400)
+        .json({ message: "Admin account cannot be converted to seller" });
+    }
+
+    target.role = "seller";
+    target.sellerStatus = "approved";
+    target.isVerifiedSeller = true;
+    if (!target.shopName) {
+      target.shopName = `${target.name || "Seller"}'s Shop`;
+    }
+    await target.save();
+
+    await SellerApplication.findOneAndUpdate(
+      { user: target._id },
+      {
+        status: "approved",
+        adminNote: "Promoted directly by admin",
+        reviewedBy: req.user._id,
+        reviewedAt: new Date(),
+      },
+      { upsert: true }
+    );
+
+    const safeUser = target.toObject();
+    delete safeUser.__v;
+
+    res.json({ user: safeUser });
   } catch (err) {
     next(err);
   }

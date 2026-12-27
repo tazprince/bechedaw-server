@@ -46,7 +46,12 @@ export async function verifyJWT(req, res, next) {
     }
 
     if (user.isBanned) {
-      return res.status(403).json({ message: "Your account has been banned" });
+      return res.status(403).json({
+        code: "USER_BANNED",
+        message: user.banReason
+          ? `Account suspended: ${user.banReason}`
+          : "Your account has been banned",
+      });
     }
 
     req.authPayload = payload;
@@ -59,6 +64,18 @@ export async function verifyJWT(req, res, next) {
 }
 
 export const requireAuth = verifyJWT;
+
+export function rejectBannedUser(req, res, next) {
+  if (req.user?.isBanned) {
+    return res.status(403).json({
+      code: "USER_BANNED",
+      message: req.user.banReason
+        ? `Account suspended: ${req.user.banReason}`
+        : "Your account has been suspended by an admin.",
+    });
+  }
+  next();
+}
 
 export function requireRole(...allowedRoles) {
   return (req, res, next) => {

@@ -8,9 +8,11 @@ import {
   applyForSeller,
   getMySellerApplication,
   getSellerApplications,
+  getAdminUsers,
   getAdminListings,
   reviewSellerApplication,
   toggleBanUser,
+  promoteUserToSeller,
   moderateListing,
   deleteCategorySafe,
   getDashboardStats,
@@ -38,12 +40,19 @@ router.patch(
   requireRole("admin"),
   reviewSellerApplication
 );
+router.get("/admin/users", verifyJWT, requireRole("admin"), getAdminUsers);
 router.get("/admin/listings", verifyJWT, requireRole("admin"), getAdminListings);
 router.patch(
   "/admin/users/:id/ban",
   verifyJWT,
   requireRole("admin"),
   toggleBanUser
+);
+router.patch(
+  "/admin/users/:id/promote-seller",
+  verifyJWT,
+  requireRole("admin"),
+  promoteUserToSeller
 );
 router.patch(
   "/admin/listings/:id",
