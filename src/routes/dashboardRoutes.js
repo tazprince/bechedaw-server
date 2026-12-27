@@ -14,6 +14,11 @@ import {
   toggleBanUser,
   promoteUserToSeller,
   moderateListing,
+  getAdminOrders,
+  refundAdminOrder,
+  getAdminTransactions,
+  getAdminReviews,
+  deleteAdminReview,
   deleteCategorySafe,
   getDashboardStats,
 } from "../controllers/adminController.js";
@@ -65,6 +70,26 @@ router.patch(
   verifyJWT,
   requireRole("admin"),
   moderateListing
+);
+router.get("/admin/orders", verifyJWT, requireRole("admin"), getAdminOrders);
+router.patch(
+  "/admin/orders/:id/refund",
+  verifyJWT,
+  requireRole("admin"),
+  refundAdminOrder
+);
+router.get(
+  "/admin/transactions",
+  verifyJWT,
+  requireRole("admin"),
+  getAdminTransactions
+);
+router.get("/admin/reviews", verifyJWT, requireRole("admin"), getAdminReviews);
+router.delete(
+  "/admin/reviews/:id",
+  verifyJWT,
+  requireRole("admin"),
+  deleteAdminReview
 );
 router.delete(
   "/admin/categories/:id",

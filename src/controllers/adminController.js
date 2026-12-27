@@ -4,6 +4,7 @@ import { Listing } from "../models/Listing.js";
 import { Order } from "../models/Order.js";
 import { Payment } from "../models/Payment.js";
 import { Category } from "../models/Category.js";
+import { Review } from "../models/Review.js";
 import {
   getAdminStats,
   getSellerStats,
@@ -68,10 +69,12 @@ export async function getMySellerApplication(req, res, next) {
 export async function getSellerApplications(req, res, next) {
   try {
     const filter = {};
-    if (req.query.status) filter.status = req.query.status;
+    if (req.query.status && req.query.status !== "all") {
+      filter.status = req.query.status;
+    }
 
     const applications = await SellerApplication.find(filter)
-      .populate("user", "name email role sellerStatus")
+      .populate("user", "name email role sellerStatus isBanned banReason")
       .sort({ createdAt: -1 })
       .lean();
 
@@ -238,6 +241,114 @@ export async function moderateListing(req, res, next) {
     });
     if (!listing) return res.status(404).json({ message: "Listing not found" });
     res.json({ listing });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getAdminOrders(req, res, next) {
+  try {
+    const filter = {};
+    if (req.query.status && req.query.status !== "all") {
+      filter.orderStatus = req.query.status;
+    }
+    const orders = await Order.find(filter)
+      .populate("listing", "title price")
+      .populate("buyer", "name email")
+      .populate("seller", "name shopName")
+      .sort({ createdAt: -1 })
+      .lean();
+    res.json({ orders });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function refundAdminOrder(req, res, next) {
+  try {
+    const order = await Order.findById(req.params.id);
+    if (!order) {
+      return res.status(404).json({ message: "Order not found" });
+    }
+    if (order.paymentStatus !== "paid") {
+      return res
+        .status(400)
+        .json({ message: "Only paid orders can be marked as refunded" });
+    }
+
+    order.paymentStatus = "refunded";
+    order.orderStatus = "refunded";
+    await order.save();
+
+    await Payment.findOneAndUpdate(
+      { order: order._id },
+      { status: "refunded" }
+    );
+
+    res.json({ order });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getAdminTransactions(req, res, next) {
+  try {
+    const filter = {};
+    if (req.query.status && req.query.status !== "all") {
+      filter.status = req.query.status;
+    }
+    const transactions = await Payment.find(filter)
+      .populate("order", "totalAmount orderStatus paymentStatus")
+      .populate("buyer", "name email")
+      .sort({ createdAt: -1 })
+      .lean();
+    res.json({ transactions });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getAdminReviews(req, res, next) {
+  try {
+    const filter = {};
+    if (req.query.rating && req.query.rating !== "all") {
+      filter.rating = Number(req.query.rating);
+    }
+    const reviews = await Review.find(filter)
+      .populate("listing", "title")
+      .populate("reviewer", "name email")
+      .sort({ createdAt: -1 })
+      .lean();
+    res.json({ reviews });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function deleteAdminReview(req, res, next) {
+  try {
+    const deleted = await Review.findByIdAndDelete(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ message: "Review not found" });
+    }
+
+    const stats = await Review.aggregate([
+      { $match: { listing: deleted.listing } },
+      {
+        $group: {
+          _id: "$listing",
+          ratingAvg: { $avg: "$rating" },
+          reviewCount: { $sum: 1 },
+        },
+      },
+    ]);
+
+    await Listing.findByIdAndUpdate(deleted.listing, {
+      ratingAvg: stats[0] ? Number(stats[0].ratingAvg.toFixed(1)) : 0,
+      reviewCount: stats[0]?.reviewCount || 0,
+    });
+
+    res.json({ deleted: true });
   } catch (err) {
     next(err);
   }

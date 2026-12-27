@@ -5,6 +5,13 @@ import { Payment } from "../models/Payment.js";
 
 export async function createCheckoutSession(req, res, next) {
   try {
+    // RBAC: Admin অ্যাকাউন্ট দিয়ে কেনাকাটা/checkout ব্লক
+    if (req.user?.role === "admin") {
+      return res.status(403).json({
+        message: "Admin accounts cannot purchase listings",
+      });
+    }
+
     const { listingId, quantity = 1, shippingAddress = {} } = req.body;
     const qty = Math.max(1, Number(quantity) || 1);
 
@@ -17,7 +24,7 @@ export async function createCheckoutSession(req, res, next) {
       return res.status(404).json({ message: "Listing not found" });
     }
 
-    if (listing.status === "sold" || listing.status === "archived") {
+    if (["sold", "archived", "rejected"].includes(listing.status)) {
       return res
         .status(400)
         .json({ message: "Listing is not available for purchase" });
@@ -137,6 +144,29 @@ export async function getOrderById(req, res, next) {
     if (!isOwner) {
       return res.status(403).json({ message: "Forbidden" });
     }
+
+    res.json({ order });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function markOrderDelivered(req, res, next) {
+  try {
+    const order = await Order.findById(req.params.id);
+    if (!order) {
+      return res.status(404).json({ message: "Order not found" });
+    }
+
+    if (String(order.buyer) !== String(req.user._id)) {
+      return res
+        .status(403)
+        .json({ message: "Only the buyer can mark an order as delivered" });
+    }
+
+    order.orderStatus = "delivered";
+    order.deliveredAt = new Date();
+    await order.save();
 
     res.json({ order });
   } catch (err) {

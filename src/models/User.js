@@ -12,13 +12,20 @@ const userSchema = new mongoose.Schema(
       default: "buyer",
       index: true,
     },
+    sellerStatus: {
+      type: String,
+      enum: ["none", "pending", "approved", "rejected"],
+      default: "none",
+    },
     isVerifiedSeller: { type: Boolean, default: false },
     shopName: { type: String, default: "" },
     bio: { type: String, default: "" },
     phone: { type: String, default: "" },
     address: { type: String, default: "" },
     stripeCustomerId: { type: String, default: "" },
-    isBanned: { type: Boolean, default: false },
+    isBanned: { type: Boolean, default: false, index: true },
+    banReason: { type: String, default: "" },
+    bannedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );
