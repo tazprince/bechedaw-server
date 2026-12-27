@@ -1,11 +1,14 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { User } from "../models/User.js";
 
-const jwks = createRemoteJWKSet(
-  new URL(
-    process.env.BETTER_AUTH_JWKS_URL || "http://localhost:5000/api/auth/jwks",
-  ),
-);
+const AUTH_BASE_URL = (
+  process.env.BETTER_AUTH_URL || "http://localhost:5000"
+).replace(/\/+$/, "");
+
+const JWKS_URL =
+  process.env.BETTER_AUTH_JWKS_URL || `${AUTH_BASE_URL}/api/auth/jwks`;
+
+const jwks = createRemoteJWKSet(new URL(JWKS_URL));
 
 export async function verifyJWT(req, res, next) {
   try {
@@ -18,10 +21,13 @@ export async function verifyJWT(req, res, next) {
       return res.status(401).json({ message: "Authentication token missing" });
     }
 
-    const { payload } = await jwtVerify(token, jwks, {
-      issuer: process.env.BETTER_AUTH_URL || "http://localhost:5000",
-      audience: process.env.BETTER_AUTH_URL || "http://localhost:5000",
-    });
+    const verifyOptions = {};
+    if (process.env.BETTER_AUTH_VERIFY_ISSUER === "true") {
+      verifyOptions.issuer = AUTH_BASE_URL;
+      verifyOptions.audience = AUTH_BASE_URL;
+    }
+
+    const { payload } = await jwtVerify(token, jwks, verifyOptions);
 
     const authUserId = payload.sub;
     const email = payload.email?.toLowerCase();
@@ -30,11 +36,11 @@ export async function verifyJWT(req, res, next) {
       return res.status(401).json({ message: "Invalid token payload" });
     }
 
-    const query = authUserId
-      ? { $or: [{ authUserId }, ...(email ? [{ email }] : [])] }
-      : { email };
+    const orConditions = [];
+    if (authUserId) orConditions.push({ authUserId });
+    if (email) orConditions.push({ email });
 
-    const user = await User.findOne(query).lean();
+    const user = await User.findOne({ $or: orConditions }).lean();
     if (!user) {
       return res.status(401).json({ message: "User profile not found" });
     }
@@ -47,11 +53,11 @@ export async function verifyJWT(req, res, next) {
     req.user = user;
     next();
   } catch (err) {
+    console.error("JWT_VERIFY_ERROR:", err?.code || err?.name, err?.message);
     return res.status(401).json({ message: "Invalid or expired JWT token" });
   }
 }
 
-// Backward-compatible alias for routes using requireAuth
 export const requireAuth = verifyJWT;
 
 export function requireRole(...allowedRoles) {

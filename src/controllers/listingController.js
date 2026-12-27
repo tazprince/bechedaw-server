@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { Listing } from "../models/Listing.js";
 import { Category } from "../models/Category.js";
 import { Order } from "../models/Order.js";
@@ -8,6 +9,47 @@ function toSlug(text = "") {
     .trim()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/(^-|-$)/g, "")}-${Date.now().toString(36)}`;
+}
+
+function isValidObjectId(value = "") {
+  return /^[0-9a-fA-F]{24}$/.test(String(value).trim());
+}
+
+async function resolveCategoryId({ category, categoryId, categoryName }) {
+  const rawId = categoryId || category;
+
+  if (rawId && isValidObjectId(rawId)) {
+    const existing = await Category.findById(rawId).select("_id");
+    if (existing) return existing._id;
+  }
+
+  const lookupName = (
+    categoryName ||
+    (!isValidObjectId(rawId) ? rawId : "") ||
+    ""
+  )
+    .toString()
+    .trim();
+
+  if (!lookupName) return null;
+
+  const escaped = lookupName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const found = await Category.findOne({
+    $or: [
+      { slug: lookupName.toLowerCase() },
+      { name: new RegExp(`^${escaped}$`, "i") },
+    ],
+  }).select("_id");
+
+  if (found) return found._id;
+
+  const created = await Category.create({
+    name: lookupName,
+    slug: toSlug(lookupName),
+    isActive: true,
+  });
+
+  return created._id;
 }
 
 export async function getListings(req, res, next) {
@@ -21,9 +63,16 @@ export async function getListings(req, res, next) {
       sort = "newest",
       page = 1,
       limit = 12,
+      mine,
     } = req.query;
 
-    const filter = { status: "active" };
+    const filter = {};
+
+    if (mine === "true" && req.user?._id) {
+      filter.seller = req.user._id;
+    } else {
+      filter.status = { $in: ["active", "approved"] };
+    }
 
     if (q.trim()) {
       filter.$text = { $search: q.trim() };
@@ -31,7 +80,10 @@ export async function getListings(req, res, next) {
 
     if (category) {
       const catDoc = await Category.findOne({
-        $or: [{ slug: category }, ...(category.match(/^[0-9a-fA-F]{24}$/) ? [{ _id: category }] : [])],
+        $or: [
+          { slug: category },
+          ...(isValidObjectId(category) ? [{ _id: category }] : []),
+        ],
       });
       if (catDoc) filter.category = catDoc._id;
     }
@@ -69,6 +121,7 @@ export async function getListings(req, res, next) {
 
     res.json({
       items,
+      listings: items,
       pagination: {
         total,
         page: pageNum,
@@ -84,7 +137,7 @@ export async function getListings(req, res, next) {
 export async function getListingByIdOrSlug(req, res, next) {
   try {
     const { idOrSlug } = req.params;
-    const query = idOrSlug.match(/^[0-9a-fA-F]{24}$/)
+    const query = isValidObjectId(idOrSlug)
       ? { _id: idOrSlug }
       : { slug: idOrSlug };
 
@@ -109,6 +162,8 @@ export async function createListing(req, res, next) {
       description,
       price,
       category,
+      categoryId,
+      categoryName,
       images = [],
       condition = "new",
       stock = 1,
@@ -116,22 +171,45 @@ export async function createListing(req, res, next) {
       tags = [],
     } = req.body;
 
-    if (!title || !description || price === undefined || !category) {
+    if (
+      !title ||
+      !description ||
+      price === undefined ||
+      Number.isNaN(Number(price))
+    ) {
       return res.status(400).json({ message: "Missing required fields" });
     }
+
+    const resolvedCategory = await resolveCategoryId({
+      category,
+      categoryId,
+      categoryName,
+    });
+
+    if (!resolvedCategory) {
+      return res.status(400).json({ message: "Missing required fields" });
+    }
+
+    const allowedStatuses = Listing.schema.path("status")?.enumValues || [];
+    const initialStatus = allowedStatuses.includes("pending")
+      ? "pending"
+      : allowedStatuses.includes("draft")
+        ? "draft"
+        : undefined;
 
     const listing = await Listing.create({
       title: title.trim(),
       slug: toSlug(title),
       description: description.trim(),
       price: Number(price),
-      category,
+      category: resolvedCategory,
       seller: req.user._id,
-      images,
+      images: Array.isArray(images) ? images : [],
       condition,
-      stock: Number(stock),
-      location,
+      stock: Number(stock) || 1,
+      location: String(location || "Dhaka").trim(),
       tags: Array.isArray(tags) ? tags : [],
+      ...(initialStatus ? { status: initialStatus } : {}),
     });
 
     res.status(201).json({ listing });
@@ -139,6 +217,7 @@ export async function createListing(req, res, next) {
     next(err);
   }
 }
+
 export async function updateListing(req, res, next) {
   try {
     const listing = await Listing.findById(req.params.id);
@@ -147,41 +226,83 @@ export async function updateListing(req, res, next) {
       return res.status(404).json({ message: "Listing not found" });
     }
 
-    const isOwner =
-      String(listing.seller) === String(req.user._id);
+    const isOwner = String(listing.seller) === String(req.user._id);
 
     if (!isOwner && req.user.role !== "admin") {
       return res.status(403).json({ message: "Forbidden" });
     }
 
-    const allowedFields = [
+    const setPayload = {};
+    const contentFields = [
       "title",
       "description",
       "price",
       "category",
       "images",
       "condition",
-      "stock",
       "location",
       "tags",
     ];
+    const allowedFields = [...contentFields, "stock"];
+
+    let contentChanged = false;
 
     for (const key of allowedFields) {
       if (req.body[key] !== undefined) {
-        listing[key] =
-          key === "price" || key === "stock"
-            ? Number(req.body[key])
-            : req.body[key];
+        if (key === "category" && isValidObjectId(req.body[key])) {
+          const nextCat = new mongoose.Types.ObjectId(req.body[key]);
+          if (String(listing.category) !== String(nextCat)) {
+            contentChanged = true;
+          }
+          setPayload[key] = nextCat;
+        } else if (key === "price" || key === "stock") {
+          const nextNum = Number(req.body[key]);
+          if (contentFields.includes(key) && Number(listing[key]) !== nextNum) {
+            contentChanged = true;
+          }
+          setPayload[key] = nextNum;
+        } else {
+          if (
+            contentFields.includes(key) &&
+            JSON.stringify(listing[key]) !== JSON.stringify(req.body[key])
+          ) {
+            contentChanged = true;
+          }
+          setPayload[key] = req.body[key];
+        }
       }
     }
 
-    await listing.save();
+    const allowedStatuses = Listing.schema.path("status")?.enumValues || [];
 
-    return res.json({ listing });
+    if (req.user.role !== "admin" && contentChanged && listing.status !== "archived") {
+      if (allowedStatuses.includes("pending")) {
+        setPayload.status = "pending";
+      }
+    } else if (
+      allowedStatuses.length &&
+      listing.status &&
+      !allowedStatuses.includes(listing.status)
+    ) {
+      if (listing.status === "approved" && allowedStatuses.includes("active")) {
+        setPayload.status = "active";
+      } else {
+        setPayload.status = allowedStatuses[0];
+      }
+    }
+
+    const updated = await Listing.findByIdAndUpdate(
+      req.params.id,
+      { $set: setPayload },
+      { new: true, runValidators: false }
+    );
+
+    return res.json({ listing: updated });
   } catch (err) {
     next(err);
   }
 }
+
 export async function deleteListingSafe(req, res, next) {
   try {
     const listing = await Listing.findById(req.params.id);
@@ -190,8 +311,7 @@ export async function deleteListingSafe(req, res, next) {
       return res.status(404).json({ message: "Listing not found" });
     }
 
-    const isOwner =
-      String(listing.seller) === String(req.user._id);
+    const isOwner = String(listing.seller) === String(req.user._id);
 
     if (!isOwner && req.user.role !== "admin") {
       return res.status(403).json({ message: "Forbidden" });
@@ -202,13 +322,15 @@ export async function deleteListingSafe(req, res, next) {
     });
 
     if (hasOrders) {
-      listing.status = "archived";
-
-      await listing.save();
+      const archived = await Listing.findByIdAndUpdate(
+        req.params.id,
+        { $set: { status: "archived" } },
+        { new: true, runValidators: false }
+      );
 
       return res.json({
         archived: true,
-        listing,
+        listing: archived,
       });
     }
 

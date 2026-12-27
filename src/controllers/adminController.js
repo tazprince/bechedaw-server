@@ -12,24 +12,36 @@ import {
 
 export async function applyForSeller(req, res, next) {
   try {
-    const { shopName, businessType = "individual", phone, nidOrLicense = "", reason = "" } = req.body;
-    if (!shopName?.trim() || !phone?.trim()) {
-      return res.status(400).json({ message: "shopName and phone are required" });
+    const shopName = (req.body.shopName || req.body.businessName || "").trim();
+    const phone = (req.body.phone || req.user?.phone || "N/A").trim();
+    const businessType = req.body.businessType || "individual";
+    const nidOrLicense = (req.body.nidOrLicense || "").trim();
+    const reason = (
+      req.body.reason ||
+      req.body.businessDescription ||
+      ""
+    ).trim();
+
+    if (!shopName) {
+      return res.status(400).json({ message: "shopName is required" });
     }
 
     const existing = await SellerApplication.findOne({ user: req.user._id });
     if (existing && existing.status === "pending") {
-      return res.status(409).json({ message: "Application already pending", application: existing });
+      return res.status(409).json({
+        message: "Application already pending",
+        application: existing,
+      });
     }
 
     const application = await SellerApplication.findOneAndUpdate(
       { user: req.user._id },
       {
-        shopName: shopName.trim(),
+        shopName,
         businessType,
-        phone: phone.trim(),
-        nidOrLicense: nidOrLicense.trim(),
-        reason: reason.trim(),
+        phone,
+        nidOrLicense,
+        reason,
         status: "pending",
         adminNote: "",
       },
@@ -44,8 +56,39 @@ export async function applyForSeller(req, res, next) {
 
 export async function getMySellerApplication(req, res, next) {
   try {
-    const application = await SellerApplication.findOne({ user: req.user._id }).lean();
+    const application = await SellerApplication.findOne({
+      user: req.user._id,
+    }).lean();
     res.json({ application: application || null });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getSellerApplications(req, res, next) {
+  try {
+    const filter = {};
+    if (req.query.status) filter.status = req.query.status;
+
+    const applications = await SellerApplication.find(filter)
+      .populate("user", "name email role sellerStatus")
+      .sort({ createdAt: -1 })
+      .lean();
+
+    res.json({ applications });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getAdminListings(req, res, next) {
+  try {
+    const listings = await Listing.find()
+      .populate("seller", "name email shopName")
+      .sort({ createdAt: -1 })
+      .lean();
+
+    res.json({ listings });
   } catch (err) {
     next(err);
   }
@@ -55,7 +98,9 @@ export async function reviewSellerApplication(req, res, next) {
   try {
     const { status, adminNote = "" } = req.body;
     if (!["approved", "rejected"].includes(status)) {
-      return res.status(400).json({ message: "status must be approved or rejected" });
+      return res
+        .status(400)
+        .json({ message: "status must be approved or rejected" });
     }
 
     const appDoc = await SellerApplication.findByIdAndUpdate(
@@ -150,9 +195,17 @@ export async function getDashboardStats(req, res, next) {
         getAdminStats(),
         Order.find().sort({ createdAt: -1 }).limit(20).lean(),
         Payment.find().sort({ createdAt: -1 }).limit(20).lean(),
-        SellerApplication.find().populate("user", "name email role").sort({ createdAt: -1 }).lean(),
+        SellerApplication.find()
+          .populate("user", "name email role")
+          .sort({ createdAt: -1 })
+          .lean(),
       ]);
-      return res.json({ stats, recentOrders: orders, recentPayments: payments, applications });
+      return res.json({
+        stats,
+        recentOrders: orders,
+        recentPayments: payments,
+        applications,
+      });
     }
     if (req.user.role === "seller") {
       const stats = await getSellerStats(req.user._id);
