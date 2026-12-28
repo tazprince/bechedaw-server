@@ -1,11 +1,22 @@
+import crypto from "crypto";
 import { stripe } from "../config/stripe.js";
 import { Listing } from "../models/Listing.js";
 import { Order } from "../models/Order.js";
 import { Payment } from "../models/Payment.js";
 
+function extractPaymentIntentId(session) {
+  const pi =
+    typeof session?.payment_intent === "string"
+      ? session.payment_intent
+      : session?.payment_intent?.id;
+  if (pi) return pi;
+  if (session?.id) return `pi_session_${session.id}`;
+  return `pi_${crypto.randomBytes(8).toString("hex")}`;
+}
+
 export async function createCheckoutSession(req, res, next) {
   try {
-    // RBAC: Admin অ্যাকাউন্ট দিয়ে কেনাকাটা/checkout ব্লক
+    // RBAC: Admin অ্যাকাউন্ট দিয়ে কেনাকাটা/checkout ব্লক
     if (req.user?.role === "admin") {
       return res.status(403).json({
         message: "Admin accounts cannot purchase listings",
@@ -40,22 +51,39 @@ export async function createCheckoutSession(req, res, next) {
       return res.status(400).json({ message: "Insufficient stock" });
     }
 
+    // Duplicate guard: একই buyer-এর active order থাকলে reuse/block করো
+    const existingOrder = await Order.findOne({
+      buyer: req.user._id,
+      listing: listing._id,
+      paymentStatus: { $in: ["pending", "paid"] },
+      orderStatus: { $nin: ["cancelled", "delivered"] },
+    }).sort({ createdAt: -1 });
+
+    if (existingOrder?.paymentStatus === "paid") {
+      return res.status(409).json({
+        message: "This order has already been paid",
+        orderId: existingOrder._id,
+      });
+    }
+
     const unitPrice = Number(listing.price);
     const totalAmount = unitPrice * qty;
     const currency = (listing.currency || "BDT").toLowerCase();
 
-    const order = await Order.create({
-      buyer: req.user._id,
-      seller: listing.seller,
-      listing: listing._id,
-      quantity: qty,
-      unitPrice,
-      totalAmount,
-      currency: listing.currency || "BDT",
-      shippingAddress,
-      paymentStatus: "pending",
-      orderStatus: "placed",
-    });
+    const order =
+      existingOrder ||
+      (await Order.create({
+        buyer: req.user._id,
+        seller: listing.seller,
+        listing: listing._id,
+        quantity: qty,
+        unitPrice,
+        totalAmount,
+        currency: listing.currency || "BDT",
+        shippingAddress,
+        paymentStatus: "pending",
+        orderStatus: "placed",
+      }));
 
     const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
 
@@ -82,22 +110,28 @@ export async function createCheckoutSession(req, res, next) {
           quantity: qty,
         },
       ],
-      success_url: `${clientUrl}/dashboard/user/orders/${order._id}?payment=success`,
-      cancel_url: `${clientUrl}/checkout/${listing._id}?payment=cancelled`,
+      success_url: `${clientUrl}/dashboard/user/orders/${order._id}?payment=success&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${clientUrl}/checkout/${listing._id}?payment=cancelled&orderId=${order._id}`,
     });
 
     order.stripeSessionId = session.id;
+    order.shippingAddress = shippingAddress;
+    order.totalAmount = totalAmount;
     await order.save();
 
-    await Payment.create({
-      order: order._id,
-      buyer: req.user._id,
-      provider: "stripe",
-      stripeSessionId: session.id,
-      amount: totalAmount,
-      currency: listing.currency || "BDT",
-      status: "pending",
-    });
+    await Payment.findOneAndUpdate(
+      { order: order._id },
+      {
+        order: order._id,
+        buyer: req.user._id,
+        provider: "stripe",
+        stripeSessionId: session.id,
+        amount: totalAmount,
+        currency: listing.currency || "BDT",
+        status: "pending",
+      },
+      { upsert: true, new: true }
+    );
 
     return res.status(201).json({
       orderId: order._id,
@@ -109,10 +143,130 @@ export async function createCheckoutSession(req, res, next) {
   }
 }
 
+export async function verifyCheckoutSession(req, res, next) {
+  try {
+    const sessionId = String(
+      req.body?.sessionId || req.query?.session_id || ""
+    ).trim();
+    const orderIdParam = String(
+      req.body?.orderId || req.params?.id || ""
+    ).trim();
+
+    if (!sessionId) {
+      return res.status(400).json({ message: "sessionId is required" });
+    }
+
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    const orderId =
+      session.metadata?.orderId || session.client_reference_id || orderIdParam;
+
+    if (!orderId) {
+      return res.status(400).json({ message: "Order reference missing" });
+    }
+
+    const order = await Order.findById(orderId);
+    if (!order) {
+      return res.status(404).json({ message: "Order not found" });
+    }
+
+    const uid = String(req.user._id);
+    if (String(order.buyer) !== uid && req.user.role !== "admin") {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    if (["cancelled"].includes(order.orderStatus) || order.paymentStatus === "refunded") {
+      return res.status(400).json({
+        message: "Cannot verify payment for a cancelled or refunded order",
+      });
+    }
+
+    // Duplicate / Idempotent guard
+    if (order.paymentStatus === "paid") {
+      const existingPayment = await Payment.findOne({ order: order._id }).lean();
+      return res.json({
+        order,
+        payment: existingPayment,
+        alreadyVerified: true,
+      });
+    }
+
+    if (session.payment_status !== "paid") {
+      return res.status(400).json({
+        message: "Payment is not completed yet",
+        paymentStatus: session.payment_status,
+      });
+    }
+
+    const stripePaymentIntentId = extractPaymentIntentId(session);
+    const wasPaid = order.paymentStatus === "paid";
+
+    order.paymentStatus = "paid";
+    order.orderStatus =
+      order.orderStatus === "placed" ? "processing" : order.orderStatus;
+    order.stripeSessionId = session.id;
+    order.stripePaymentIntentId = stripePaymentIntentId;
+    await order.save();
+
+    const payment = await Payment.findOneAndUpdate(
+      { order: order._id },
+      {
+        order: order._id,
+        buyer: order.buyer,
+        provider: "stripe",
+        stripeSessionId: session.id,
+        stripePaymentIntentId,
+        amount: Number(order.totalAmount),
+        currency: order.currency || "BDT",
+        status: "succeeded",
+        rawMetadata: {
+          sessionId: session.id,
+          paymentStatus: session.payment_status,
+          verifiedAt: new Date().toISOString(),
+        },
+      },
+      { upsert: true, new: true }
+    );
+
+    if (!wasPaid && order.listing) {
+      await Listing.findOneAndUpdate(
+        { _id: order.listing, stock: { $gte: order.quantity || 1 } },
+        { $inc: { stock: -(order.quantity || 1) } }
+      ).catch(() => {});
+    }
+
+    return res.json({
+      order,
+      payment,
+      transactionId: stripePaymentIntentId,
+      alreadyVerified: false,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function getMyOrders(req, res, next) {
   try {
     const orders = await Order.find({ buyer: req.user._id })
       .populate("listing", "title slug images price")
+      .populate("seller", "name shopName")
+      .sort({ createdAt: -1 })
+      .lean();
+
+    res.json({ orders });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getSellerSales(req, res, next) {
+  try {
+    const filter =
+      req.user?.role === "admin" ? {} : { seller: req.user._id };
+
+    const orders = await Order.find(filter)
+      .populate("listing", "title slug images price seller")
+      .populate("buyer", "name email")
       .populate("seller", "name shopName")
       .sort({ createdAt: -1 })
       .lean();
@@ -165,7 +319,6 @@ export async function markOrderDelivered(req, res, next) {
     }
 
     order.orderStatus = "delivered";
-    order.deliveredAt = new Date();
     await order.save();
 
     res.json({ order });
