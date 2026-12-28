@@ -16,10 +16,9 @@ function extractPaymentIntentId(session) {
 
 export async function createCheckoutSession(req, res, next) {
   try {
-    // RBAC: Admin অ্যাকাউন্ট দিয়ে কেনাকাটা/checkout ব্লক
-    if (req.user?.role === "admin") {
+    if (req.user?.role !== "buyer") {
       return res.status(403).json({
-        message: "Admin accounts cannot purchase listings",
+        message: "Only buyer accounts can purchase listings",
       });
     }
 
@@ -51,7 +50,6 @@ export async function createCheckoutSession(req, res, next) {
       return res.status(400).json({ message: "Insufficient stock" });
     }
 
-    // Duplicate guard: একই buyer-এর active order থাকলে reuse/block করো
     const existingOrder = await Order.findOne({
       buyer: req.user._id,
       listing: listing._id,
@@ -130,7 +128,7 @@ export async function createCheckoutSession(req, res, next) {
         currency: listing.currency || "BDT",
         status: "pending",
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     return res.status(201).json({
@@ -174,13 +172,15 @@ export async function verifyCheckoutSession(req, res, next) {
       return res.status(403).json({ message: "Forbidden" });
     }
 
-    if (["cancelled"].includes(order.orderStatus) || order.paymentStatus === "refunded") {
+    if (
+      ["cancelled"].includes(order.orderStatus) ||
+      order.paymentStatus === "refunded"
+    ) {
       return res.status(400).json({
         message: "Cannot verify payment for a cancelled or refunded order",
       });
     }
 
-    // Duplicate / Idempotent guard
     if (order.paymentStatus === "paid") {
       const existingPayment = await Payment.findOne({ order: order._id }).lean();
       return res.json({
@@ -224,7 +224,7 @@ export async function verifyCheckoutSession(req, res, next) {
           verifiedAt: new Date().toISOString(),
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     if (!wasPaid && order.listing) {
@@ -261,8 +261,7 @@ export async function getMyOrders(req, res, next) {
 
 export async function getSellerSales(req, res, next) {
   try {
-    const filter =
-      req.user?.role === "admin" ? {} : { seller: req.user._id };
+    const filter = req.user?.role === "admin" ? {} : { seller: req.user._id };
 
     const orders = await Order.find(filter)
       .populate("listing", "title slug images price seller")
@@ -316,6 +315,16 @@ export async function markOrderDelivered(req, res, next) {
       return res
         .status(403)
         .json({ message: "Only the buyer can mark an order as delivered" });
+    }
+
+    if (order.orderStatus === "delivered") {
+      return res.json({ order, alreadyDelivered: true });
+    }
+
+    if (order.orderStatus !== "shipped") {
+      return res.status(400).json({
+        message: "Order can only be marked delivered after it is shipped",
+      });
     }
 
     order.orderStatus = "delivered";

@@ -1,3 +1,4 @@
+// controllers/listingController.js (শুধু getListings-এর mine=true অংশ কঠোর করা হয়েছে)
 import mongoose from "mongoose";
 import { Listing } from "../models/Listing.js";
 import { Category } from "../models/Category.js";
@@ -13,6 +14,10 @@ function toSlug(text = "") {
 
 function isValidObjectId(value = "") {
   return /^[0-9a-fA-F]{24}$/.test(String(value).trim());
+}
+
+function escapeRegex(value = "") {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 async function resolveCategoryId({ category, categoryId, categoryName }) {
@@ -33,7 +38,7 @@ async function resolveCategoryId({ category, categoryId, categoryName }) {
 
   if (!lookupName) return null;
 
-  const escaped = lookupName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escaped = escapeRegex(lookupName);
   const found = await Category.findOne({
     $or: [
       { slug: lookupName.toLowerCase() },
@@ -68,14 +73,23 @@ export async function getListings(req, res, next) {
 
     const filter = {};
 
-    if (mine === "true" && req.user?._id) {
+    if (mine === "true") {
+      if (!req.user?._id) {
+        return res.status(401).json({ message: "Authentication required" });
+      }
       filter.seller = req.user._id;
     } else {
       filter.status = { $in: ["active", "approved"] };
     }
 
-    if (q.trim()) {
-      filter.$text = { $search: q.trim() };
+    if (String(q || "").trim()) {
+      const regex = new RegExp(escapeRegex(String(q).trim()), "i");
+      filter.$or = [
+        { title: regex },
+        { description: regex },
+        { location: regex },
+        { tags: regex },
+      ];
     }
 
     if (category) {
@@ -94,8 +108,12 @@ export async function getListings(req, res, next) {
 
     if (minPrice || maxPrice) {
       filter.price = {};
-      if (minPrice) filter.price.$gte = Number(minPrice);
-      if (maxPrice) filter.price.$lte = Number(maxPrice);
+      if (minPrice !== undefined && minPrice !== "") {
+        filter.price.$gte = Number(minPrice);
+      }
+      if (maxPrice !== undefined && maxPrice !== "") {
+        filter.price.$lte = Number(maxPrice);
+      }
     }
 
     const sortMap = {
@@ -275,7 +293,11 @@ export async function updateListing(req, res, next) {
 
     const allowedStatuses = Listing.schema.path("status")?.enumValues || [];
 
-    if (req.user.role !== "admin" && contentChanged && listing.status !== "archived") {
+    if (
+      req.user.role !== "admin" &&
+      contentChanged &&
+      listing.status !== "archived"
+    ) {
       if (allowedStatuses.includes("pending")) {
         setPayload.status = "pending";
       }

@@ -1,5 +1,9 @@
 import { Router } from "express";
-import { verifyJWT, requireRole } from "../middleware/authMiddleware.js";
+import {
+  verifyJWT,
+  requireRole,
+  requireApprovedSeller,
+} from "../middleware/authMiddleware.js";
 import {
   createCheckoutSession,
   verifyCheckoutSession,
@@ -15,23 +19,22 @@ import {
 
 const router = Router();
 
-// Admin order করতে পারবে না; শুধু buyer/seller checkout করতে পারবে
 router.post(
   "/checkout",
   verifyJWT,
-  requireRole("buyer", "seller"),
+  requireRole("buyer"),
   createCheckoutSession
 );
 
 router.post("/verify-payment", verifyJWT, verifyCheckoutSession);
 router.get("/my", verifyJWT, getMyOrders);
-router.get("/sales", verifyJWT, requireRole("seller", "admin"), getSellerSales);
+router.get("/sales", verifyJWT, requireApprovedSeller, getSellerSales);
 router.get("/:id", verifyJWT, getOrderById);
 
 router.patch(
   "/:id/status",
   verifyJWT,
-  requireRole("seller", "admin"),
+  requireApprovedSeller,
   updateOrderStatus
 );
 router.patch("/:id/deliver", verifyJWT, markOrderDelivered);

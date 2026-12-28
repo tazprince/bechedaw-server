@@ -78,8 +78,10 @@ export function rejectBannedUser(req, res, next) {
 }
 
 export function requireRole(...allowedRoles) {
+  const normalizedAllowed = allowedRoles.map((r) => String(r).toLowerCase());
   return (req, res, next) => {
-    if (!req.user || !allowedRoles.includes(req.user.role)) {
+    const role = String(req.user?.role || "").toLowerCase();
+    if (!req.user || !normalizedAllowed.includes(role)) {
       return res.status(403).json({ message: "Access denied for your role" });
     }
     next();
@@ -87,9 +89,15 @@ export function requireRole(...allowedRoles) {
 }
 
 export function requireApprovedSeller(req, res, next) {
-  if (req.user?.role === "admin") return next();
+  const role = String(req.user?.role || "").toLowerCase();
+  if (role === "admin") return next();
 
-  if (req.user?.role !== "seller" || req.user?.sellerStatus !== "approved") {
+  const sellerStatus = String(req.user?.sellerStatus || "").toLowerCase();
+  const isApproved =
+    role === "seller" &&
+    (sellerStatus === "approved" || req.user?.isVerifiedSeller === true);
+
+  if (!isApproved) {
     return res.status(403).json({
       message:
         "Seller account must be approved by admin before accessing this resource",

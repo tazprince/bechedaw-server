@@ -1,10 +1,6 @@
 import { Router } from "express";
 import { verifyJWT, requireRole } from "../middleware/authMiddleware.js";
 import {
-  createReview,
-  getListingReviews,
-} from "../controllers/reviewController.js";
-import {
   applyForSeller,
   getMySellerApplication,
   getSellerApplications,
@@ -26,9 +22,6 @@ import {
 const router = Router();
 
 router.get("/stats", verifyJWT, getDashboardStats);
-
-router.get("/reviews/:listingId", getListingReviews);
-router.post("/reviews", verifyJWT, createReview);
 
 router.get("/seller-application/me", verifyJWT, getMySellerApplication);
 router.post("/seller-application", verifyJWT, applyForSeller);
