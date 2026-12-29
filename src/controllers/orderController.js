@@ -3,6 +3,7 @@ import { stripe } from "../config/stripe.js";
 import { Listing } from "../models/Listing.js";
 import { Order } from "../models/Order.js";
 import { Payment } from "../models/Payment.js";
+import { User } from "../models/User.js";
 
 function extractPaymentIntentId(session) {
   const pi =
@@ -85,8 +86,15 @@ export async function createCheckoutSession(req, res, next) {
 
     const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
 
+    let buyerEmail = String(req.user?.email || "").trim();
+    if (!buyerEmail) {
+      const buyerDoc = await User.findById(req.user._id).select("email").lean();
+      buyerEmail = String(buyerDoc?.email || "").trim();
+    }
+
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
+      ...(buyerEmail ? { customer_email: buyerEmail } : {}),
       client_reference_id: String(order._id),
       metadata: {
         orderId: String(order._id),
