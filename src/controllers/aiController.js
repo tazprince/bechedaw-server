@@ -1,6 +1,77 @@
 import { getGeminiClient } from "../config/gemini.js";
 import { Listing } from "../models/Listing.js";
 
+function extractBudgetFromMessage(message, explicitBudget) {
+  if (explicitBudget !== undefined && explicitBudget !== null && explicitBudget !== "") {
+    const num = Number(explicitBudget);
+    if (Number.isFinite(num) && num > 0) return num;
+  }
+  const match = String(message || "").match(
+    /(?:under|below|max|within|budget)\s*(?:bdt|tk|৳)?\s*(\d[\d,]*)/i
+  );
+  if (!match) return null;
+  const parsed = Number(match[1].replace(/,/g, ""));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function extractKeywords(message) {
+  const stopWords = new Set([
+    "i",
+    "need",
+    "want",
+    "looking",
+    "for",
+    "a",
+    "an",
+    "the",
+    "in",
+    "under",
+    "below",
+    "bdt",
+    "tk",
+    "or",
+    "and",
+    "with",
+    "used",
+    "new",
+    "refurbished",
+    "like-new",
+    "please",
+    "show",
+    "me",
+  ]);
+
+  return String(message || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !stopWords.has(w));
+}
+
+function rankListings(listings, keywords, budgetBDT) {
+  return [...listings]
+    .map((item) => {
+      const haystack = `${item.title || ""} ${item.condition || ""} ${
+        item.location || ""
+      } ${item.category?.name || ""}`.toLowerCase();
+      const price = Number(item.price || 0);
+
+      let score = 0;
+      for (const kw of keywords) {
+        if (haystack.includes(kw)) score += 10;
+      }
+      if (budgetBDT && price <= budgetBDT) score += 5;
+      if (budgetBDT && price > budgetBDT) score -= 3;
+
+      return { item, score, price };
+    })
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.price - b.price;
+    })
+    .map((entry) => entry.item);
+}
+
 export async function generateListingDraft(req, res, next) {
   try {
     const {
@@ -57,27 +128,61 @@ export async function shoppingAssistant(req, res, next) {
       return res.status(400).json({ message: "message is required" });
     }
 
-    const filter = { status: { $in: ["active", "approved"] } };
-    if (budgetBDT) filter.price = { $lte: Number(budgetBDT) };
+    const effectiveBudget = extractBudgetFromMessage(message, budgetBDT);
+    const keywords = extractKeywords(message);
 
-    const candidates = await Listing.find(filter)
-      .select("title slug price condition location")
-      .limit(8)
+    const baseFilter = { status: { $in: ["active", "approved"] } };
+
+    let candidates = await Listing.find(baseFilter)
+      .populate("category", "name")
+      .select("title slug price condition location category")
+      .sort({ createdAt: -1 })
+      .limit(40)
       .lean();
+
+    if (effectiveBudget) {
+      const withinBudget = candidates.filter(
+        (item) => Number(item.price || 0) <= effectiveBudget
+      );
+      if (withinBudget.length) {
+        candidates = withinBudget;
+      }
+    }
+
+    const ranked = rankListings(candidates, keywords, effectiveBudget);
+    const matched = ranked.filter((item) => {
+      const haystack = `${item.title || ""} ${item.condition || ""} ${
+        item.location || ""
+      } ${item.category?.name || ""}`.toLowerCase();
+      return keywords.some((kw) => haystack.includes(kw));
+    });
+
+    const contextListings = (matched.length ? matched : ranked).slice(0, 8);
+    const recommendations = contextListings.slice(0, 4);
 
     const ai = getGeminiClient();
     if (!ai) {
       return res.status(200).json({
         reply:
-          "AI key সেট নেই, তবে বাজেট/ক্যাটাগরি অনুযায়ী নিচের লিস্টিংগুলো দেখতে পারেন।",
-        recommendations: candidates.slice(0, 4),
+          "AI key সেট নেই, তবে বাজেট/ক্যাটাগরি অনুযায়ী নিচের লিস্টিংগুলো দেখতে পারেন।",
+        recommendations,
       });
     }
 
+    const safeContext = contextListings.map((item) => ({
+      title: item.title,
+      slug: item.slug,
+      price: item.price,
+      condition: item.condition,
+      location: item.location,
+      category: item.category?.name || "General",
+    }));
+
     const prompt = `You are Bechedaw.com's helpful marketplace assistant. Reply briefly in Bangla or English matching the user's language.
+Do not invent listings, prices, or availability. Note location differences if a matching item is in another city.
 User query: ${message.trim()}
-Budget BDT: ${budgetBDT || "any"}
-Available listings JSON: ${JSON.stringify(candidates)}`;
+Budget BDT: ${effectiveBudget || "any"}
+Available listings JSON: ${JSON.stringify(safeContext)}`;
 
     const response = await ai.models.generateContent({
       model: "gemini-3.5-flash-lite",
@@ -86,7 +191,7 @@ Available listings JSON: ${JSON.stringify(candidates)}`;
 
     return res.json({
       reply: response.text?.trim() || "",
-      recommendations: candidates.slice(0, 4),
+      recommendations,
     });
   } catch (err) {
     next(err);

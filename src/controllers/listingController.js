@@ -60,6 +60,7 @@ export async function getListings(req, res, next) {
   try {
     const {
       q = "",
+      location = "",
       category,
       condition,
       minPrice,
@@ -91,6 +92,10 @@ export async function getListings(req, res, next) {
       ];
     }
 
+    if (String(location || "").trim()) {
+      filter.location = new RegExp(escapeRegex(String(location).trim()), "i");
+    }
+
     if (category) {
       const catDoc = await Category.findOne({
         $or: [
@@ -105,20 +110,26 @@ export async function getListings(req, res, next) {
       filter.condition = condition;
     }
 
-    if (minPrice || maxPrice) {
+    const parsedMin =
+      minPrice !== undefined && String(minPrice).trim() !== ""
+        ? Number(minPrice)
+        : NaN;
+    const parsedMax =
+      maxPrice !== undefined && String(maxPrice).trim() !== ""
+        ? Number(maxPrice)
+        : NaN;
+
+    if (Number.isFinite(parsedMin) || Number.isFinite(parsedMax)) {
       filter.price = {};
-      if (minPrice !== undefined && minPrice !== "") {
-        filter.price.$gte = Number(minPrice);
-      }
-      if (maxPrice !== undefined && maxPrice !== "") {
-        filter.price.$lte = Number(maxPrice);
-      }
+      if (Number.isFinite(parsedMin)) filter.price.$gte = parsedMin;
+      if (Number.isFinite(parsedMax)) filter.price.$lte = parsedMax;
     }
 
     const sortMap = {
       newest: { createdAt: -1 },
       price_asc: { price: 1 },
       price_desc: { price: -1 },
+      views_desc: { views: -1, createdAt: -1 },
       rating: { ratingAvg: -1, reviewCount: -1 },
     };
 
