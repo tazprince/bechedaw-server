@@ -212,12 +212,16 @@ export async function getAdminStats() {
     SellerApplication.countDocuments({ status: "pending" }),
   ]);
 
+  const orderSummary = orderStats[0] || { totalOrders: 0, totalRevenue: 0 };
+
   return {
     userCounts,
     listingStatusDist,
     popularCategories,
-    orderSummary: orderStats[0] || { totalOrders: 0, totalRevenue: 0 },
+    orderSummary,
+    totalRevenue: orderSummary.totalRevenue || 0,
     monthlyTrends,
     pendingSellerApps,
+    pendingSellers: pendingSellerApps,
   };
 }

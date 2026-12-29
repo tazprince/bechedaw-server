@@ -374,7 +374,14 @@ export async function deleteCategorySafe(req, res, next) {
 export async function getDashboardStats(req, res, next) {
   try {
     if (req.user.role === "admin") {
-      const [stats, orders, payments, applications] = await Promise.all([
+      const [
+        stats,
+        orders,
+        payments,
+        applications,
+        paidOrderAgg,
+        succeededPayAgg,
+      ] = await Promise.all([
         getAdminStats(),
         Order.find().sort({ createdAt: -1 }).limit(20).lean(),
         Payment.find().sort({ createdAt: -1 }).limit(20).lean(),
@@ -382,9 +389,37 @@ export async function getDashboardStats(req, res, next) {
           .populate("user", "name email role")
           .sort({ createdAt: -1 })
           .lean(),
+        Order.aggregate([
+          { $match: { paymentStatus: "paid" } },
+          { $group: { _id: null, total: { $sum: "$totalAmount" } } },
+        ]),
+        Payment.aggregate([
+          { $match: { status: "succeeded" } },
+          { $group: { _id: null, total: { $sum: "$amount" } } },
+        ]),
       ]);
+
+      const fallbackRevenue =
+        paidOrderAgg?.[0]?.total ?? succeededPayAgg?.[0]?.total ?? 0;
+
+      const resolvedRevenue =
+        stats?.orderSummary?.totalRevenue ??
+        stats?.totalRevenue ??
+        stats?.revenue ??
+        stats?.totalSales ??
+        fallbackRevenue;
+
+      const mergedStats = {
+        ...(stats && typeof stats === "object" ? stats : {}),
+        orderSummary: {
+          totalOrders: stats?.orderSummary?.totalOrders ?? orders.length,
+          totalRevenue: resolvedRevenue,
+        },
+        totalRevenue: resolvedRevenue,
+      };
+
       return res.json({
-        stats,
+        stats: mergedStats,
         recentOrders: orders,
         recentPayments: payments,
         applications,
