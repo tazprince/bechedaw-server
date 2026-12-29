@@ -1,4 +1,3 @@
-// controllers/listingController.js (শুধু getListings-এর mine=true অংশ কঠোর করা হয়েছে)
 import mongoose from "mongoose";
 import { Listing } from "../models/Listing.js";
 import { Category } from "../models/Category.js";
@@ -159,13 +158,25 @@ export async function getListingByIdOrSlug(req, res, next) {
       ? { _id: idOrSlug }
       : { slug: idOrSlug };
 
-    const listing = await Listing.findOne(query)
-      .populate("category", "name slug icon")
-      .populate("seller", "name shopName bio isVerifiedSeller image");
-
-    if (!listing) {
+    const existing = await Listing.findOne(query).select("_id seller");
+    if (!existing) {
       return res.status(404).json({ message: "Listing not found" });
     }
+
+    const shouldIncrement =
+      !req.user?._id || String(existing.seller) !== String(req.user._id);
+
+    const listing = shouldIncrement
+      ? await Listing.findByIdAndUpdate(
+          existing._id,
+          { $inc: { views: 1 } },
+          { new: true }
+        )
+          .populate("category", "name slug icon")
+          .populate("seller", "name shopName bio isVerifiedSeller image")
+      : await Listing.findById(existing._id)
+          .populate("category", "name slug icon")
+          .populate("seller", "name shopName bio isVerifiedSeller image");
 
     res.json({ listing });
   } catch (err) {

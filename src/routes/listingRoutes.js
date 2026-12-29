@@ -1,4 +1,3 @@
-// routes/listingRoutes.js
 import { Router } from "express";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { User } from "../models/User.js";
@@ -45,7 +44,7 @@ async function optionalVerifyJWT(req, res, next) {
 }
 
 router.get("/", optionalVerifyJWT, getListings);
-router.get("/:idOrSlug", getListingByIdOrSlug);
+router.get("/:idOrSlug", optionalVerifyJWT, getListingByIdOrSlug);
 router.post("/", requireAuth, requireRole("seller", "admin"), createListing);
 router.patch("/:id", verifyJWT, updateListing);
 router.delete("/:id", verifyJWT, deleteListingSafe);

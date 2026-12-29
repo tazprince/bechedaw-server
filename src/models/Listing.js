@@ -26,6 +26,7 @@ const listingSchema = new mongoose.Schema(
       default: "new",
     },
     stock: { type: Number, default: 1, min: 0 },
+    views: { type: Number, default: 0, min: 0 },
     location: { type: String, default: "Dhaka" },
     tags: [{ type: String, lowercase: true, trim: true }],
     ratingAvg: { type: Number, default: 0, min: 0, max: 5 },
