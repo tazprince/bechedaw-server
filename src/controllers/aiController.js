@@ -1,16 +1,34 @@
 import { getGeminiClient } from "../config/gemini.js";
 import { Listing } from "../models/Listing.js";
 
+function normalizeDigits(str) {
+  const banglaMap = {
+    "০": "0",
+    "১": "1",
+    "২": "2",
+    "৩": "3",
+    "৪": "4",
+    "৫": "5",
+    "৬": "6",
+    "৭": "7",
+    "৮": "8",
+    "৯": "9",
+  };
+  return String(str || "").replace(/[০-৯]/g, (d) => banglaMap[d] || d);
+}
+
 function extractBudgetFromMessage(message, explicitBudget) {
   if (explicitBudget !== undefined && explicitBudget !== null && explicitBudget !== "") {
     const num = Number(explicitBudget);
     if (Number.isFinite(num) && num > 0) return num;
   }
-  const match = String(message || "").match(
-    /(?:under|below|max|within|budget)\s*(?:bdt|tk|৳)?\s*(\d[\d,]*)/i
+  const normalized = normalizeDigits(message);
+  const match = normalized.match(
+    /(?:under|below|max|within|budget|বাজেট|মধ্যে|ভিতরে)\s*(?:bdt|tk|৳|টাকা)?\s*(\d[\d,]*)|(\d[\d,]*)\s*(?:bdt|tk|৳|টাকার?)/i
   );
-  if (!match) return null;
-  const parsed = Number(match[1].replace(/,/g, ""));
+  const raw = match?.[1] || match?.[2];
+  if (!raw) return null;
+  const parsed = Number(raw.replace(/,/g, ""));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
@@ -39,11 +57,19 @@ function extractKeywords(message) {
     "please",
     "show",
     "me",
+    "হ্যালো",
+    "আছে",
+    "কি",
+    "কী",
+    "ভালো",
+    "মধ্যে",
+    "টাকার",
+    "টাকা",
   ]);
 
-  return String(message || "")
+  return normalizeDigits(message)
     .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, " ")
+    .replace(/[^a-z0-9\u0980-\u09ff\s-]/g, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 2 && !stopWords.has(w));
 }
@@ -158,14 +184,15 @@ export async function shoppingAssistant(req, res, next) {
     });
 
     const contextListings = (matched.length ? matched : ranked).slice(0, 8);
-    const recommendations = contextListings.slice(0, 4);
+    // Only surface recommendations when keywords match; otherwise keep empty to avoid unrelated chips
+    const recommendations = matched.length ? matched.slice(0, 4) : [];
 
     const ai = getGeminiClient();
     if (!ai) {
       return res.status(200).json({
         reply:
           "AI key সেট নেই, তবে বাজেট/ক্যাটাগরি অনুযায়ী নিচের লিস্টিংগুলো দেখতে পারেন।",
-        recommendations,
+        recommendations: recommendations.length ? recommendations : contextListings.slice(0, 4),
       });
     }
 

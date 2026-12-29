@@ -14,6 +14,6 @@ router.post(
   requireApprovedSeller,
   generateListingDraft
 );
-router.post("/assistant", shoppingAssistant);
+router.post("/assistant", verifyJWT, shoppingAssistant);
 
 export default router;
