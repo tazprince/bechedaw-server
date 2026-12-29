@@ -10,6 +10,7 @@ import {
   getMyOrders,
   getSellerSales,
   getOrderById,
+  getOrderReceipt,
   markOrderDelivered,
 } from "../controllers/orderController.js";
 import {
@@ -29,6 +30,7 @@ router.post(
 router.post("/verify-payment", verifyJWT, verifyCheckoutSession);
 router.get("/my", verifyJWT, getMyOrders);
 router.get("/sales", verifyJWT, requireApprovedSeller, getSellerSales);
+router.get("/:id/receipt", verifyJWT, getOrderReceipt);
 router.get("/:id", verifyJWT, getOrderById);
 
 router.patch(

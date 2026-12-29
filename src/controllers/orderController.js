@@ -304,6 +304,60 @@ export async function getOrderById(req, res, next) {
   }
 }
 
+export async function getOrderReceipt(req, res, next) {
+  try {
+    const order = await Order.findById(req.params.id)
+      .populate("listing", "title slug price")
+      .populate("buyer", "name email")
+      .populate("seller", "name shopName")
+      .lean();
+
+    if (!order) {
+      return res.status(404).json({ message: "Order not found" });
+    }
+
+    const uid = String(req.user._id);
+    const isBuyer = String(order.buyer?._id || order.buyer) === uid;
+    const isSeller = String(order.seller?._id || order.seller) === uid;
+    const isAdmin = req.user.role === "admin";
+
+    if (!isBuyer && !isSeller && !isAdmin) {
+      return res
+        .status(403)
+        .json({ message: "You can only download receipts for your own orders" });
+    }
+
+    if (order.paymentStatus !== "paid") {
+      return res
+        .status(400)
+        .json({ message: "Receipt is only available for paid orders" });
+    }
+
+    const txnId = order.stripePaymentIntentId || order.transactionId || "N/A";
+    const lines = [
+      "BECHEDAW.COM - RECEIPT",
+      `Order ID: ${order._id}`,
+      `Transaction ID: ${txnId}`,
+      `Listing: ${order.listing?.title || "Item"}`,
+      `Buyer: ${order.buyer?.name || "Buyer"}`,
+      `Seller: ${order.seller?.shopName || order.seller?.name || "Seller"}`,
+      `Quantity: ${order.quantity || 1}`,
+      `Amount: ${order.currency || "BDT"} ${Number(order.totalAmount ?? 0).toLocaleString()}`,
+      `Payment: ${order.paymentStatus}`,
+      `Status: ${order.orderStatus}`,
+    ];
+
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="receipt-${String(order._id).slice(-6)}.txt"`
+    );
+    return res.send(lines.join("\n"));
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function markOrderDelivered(req, res, next) {
   try {
     const order = await Order.findById(req.params.id);
