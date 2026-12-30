@@ -3,6 +3,25 @@ import { Listing } from "../models/Listing.js";
 import { Category } from "../models/Category.js";
 import { Order } from "../models/Order.js";
 
+const VALID_CONDITIONS = ["new", "like-new", "used", "refurbished"];
+
+function normalizeCondition(rawCondition, fallback = "new") {
+  const normalized = String(rawCondition || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[_\s]+/g, "-");
+
+  if (VALID_CONDITIONS.includes(normalized)) {
+    return normalized;
+  }
+
+  if (normalized === "good" || normalized === "fair") {
+    return "used";
+  }
+
+  return fallback;
+}
+
 function toSlug(text = "") {
   return `${text
     .toLowerCase()
@@ -107,7 +126,7 @@ export async function getListings(req, res, next) {
     }
 
     if (condition) {
-      filter.condition = condition;
+      filter.condition = normalizeCondition(condition, condition);
     }
 
     const parsedMin =
@@ -245,7 +264,7 @@ export async function createListing(req, res, next) {
       category: resolvedCategory,
       seller: req.user._id,
       images: Array.isArray(images) ? images : [],
-      condition,
+      condition: normalizeCondition(condition, "new"),
       stock: Number(stock) || 1,
       location: String(location || "Dhaka").trim(),
       tags: Array.isArray(tags) ? tags : [],
@@ -295,6 +314,15 @@ export async function updateListing(req, res, next) {
             contentChanged = true;
           }
           setPayload[key] = nextCat;
+        } else if (key === "condition") {
+          const nextCondition = normalizeCondition(
+            req.body[key],
+            listing.condition || "new"
+          );
+          if (listing.condition !== nextCondition) {
+            contentChanged = true;
+          }
+          setPayload[key] = nextCondition;
         } else if (key === "price" || key === "stock") {
           const nextNum = Number(req.body[key]);
           if (contentFields.includes(key) && Number(listing[key]) !== nextNum) {

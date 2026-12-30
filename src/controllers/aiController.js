@@ -1,5 +1,6 @@
 import { getGeminiClient } from "../config/gemini.js";
 import { Listing } from "../models/Listing.js";
+import { Category } from "../models/Category.js";
 
 function normalizeDigits(str) {
   const banglaMap = {
@@ -18,7 +19,11 @@ function normalizeDigits(str) {
 }
 
 function extractBudgetFromMessage(message, explicitBudget) {
-  if (explicitBudget !== undefined && explicitBudget !== null && explicitBudget !== "") {
+  if (
+    explicitBudget !== undefined &&
+    explicitBudget !== null &&
+    explicitBudget !== ""
+  ) {
     const num = Number(explicitBudget);
     if (Number.isFinite(num) && num > 0) return num;
   }
@@ -72,6 +77,24 @@ function extractKeywords(message) {
     .replace(/[^a-z0-9\u0980-\u09ff\s-]/g, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 2 && !stopWords.has(w));
+}
+
+function sanitizeHistory(rawHistory) {
+  if (!Array.isArray(rawHistory)) return [];
+  return rawHistory
+    .slice(-6)
+    .map((m) => ({
+      role: m?.role === "user" ? "user" : "assistant",
+      text: String(m?.text || "").trim().slice(0, 600),
+    }))
+    .filter((m) => m.text.length > 0);
+}
+
+function isFaqOrPolicyQuery(message) {
+  const q = String(message || "").toLowerCase();
+  return /payment|pay|stripe|refund|review|rating|sell|seller|buy|order|condition|warranty|policy|faq|কিভাবে|পেমেন্ট|রিভিউ|বিক্রি|কিনব|কন্ডিশন/.test(
+    q
+  );
 }
 
 function rankListings(listings, keywords, budgetBDT) {
@@ -149,23 +172,33 @@ Notes: ${notes}`;
 
 export async function shoppingAssistant(req, res, next) {
   try {
-    const { message, budgetBDT } = req.body;
+    const { message, budgetBDT, history } = req.body;
     if (!message?.trim()) {
       return res.status(400).json({ message: "message is required" });
     }
 
     const effectiveBudget = extractBudgetFromMessage(message, budgetBDT);
     const keywords = extractKeywords(message);
+    const safeHistory = sanitizeHistory(history);
+    const isFaq = isFaqOrPolicyQuery(message);
 
     const baseFilter = { status: { $in: ["active", "approved"] } };
 
-    let candidates = await Listing.find(baseFilter)
-      .populate("category", "name")
-      .select("title slug price condition location category")
-      .sort({ createdAt: -1 })
-      .limit(40)
-      .lean();
+    const [rawCandidates, categories] = await Promise.all([
+      Listing.find(baseFilter)
+        .populate("category", "name slug")
+        .select("title slug price condition location category stock")
+        .sort({ createdAt: -1 })
+        .limit(50)
+        .lean(),
+      Category.find({ isActive: { $ne: false } })
+        .select("name slug")
+        .limit(20)
+        .lean()
+        .catch(() => []),
+    ]);
 
+    let candidates = rawCandidates;
     if (effectiveBudget) {
       const withinBudget = candidates.filter(
         (item) => Number(item.price || 0) <= effectiveBudget
@@ -184,31 +217,62 @@ export async function shoppingAssistant(req, res, next) {
     });
 
     const contextListings = (matched.length ? matched : ranked).slice(0, 8);
-    // Only surface recommendations when keywords match; otherwise keep empty to avoid unrelated chips
-    const recommendations = matched.length ? matched.slice(0, 4) : [];
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      return res.status(200).json({
-        reply:
-          "AI key সেট নেই, তবে বাজেট/ক্যাটাগরি অনুযায়ী নিচের লিস্টিংগুলো দেখতে পারেন।",
-        recommendations: recommendations.length ? recommendations : contextListings.slice(0, 4),
-      });
-    }
+    const recommendations =
+      matched.length > 0
+        ? matched.slice(0, 4)
+        : !isFaq && effectiveBudget
+          ? ranked.slice(0, 3)
+          : [];
 
     const safeContext = contextListings.map((item) => ({
+      id: String(item._id),
       title: item.title,
       slug: item.slug,
       price: item.price,
       condition: item.condition,
       location: item.location,
       category: item.category?.name || "General",
+      inStock: Number(item.stock ?? 1) > 0,
     }));
 
-    const prompt = `You are Bechedaw.com's helpful marketplace assistant. Reply briefly in Bangla or English matching the user's language.
-Do not invent listings, prices, or availability. Note location differences if a matching item is in another city.
+    const categoryNames = categories.map((c) => c.name).filter(Boolean);
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(200).json({
+        reply: isFaq
+          ? "Bechedaw-তে কন্ডিশন (new, like-new, used, refurbished), অর্ডার/পেমেন্ট, এবং রিভিউ সিস্টেম রয়েছে। বিস্তারিত জানতে প্রোডাক্ট পেজ ও ড্যাশবোর্ড দেখুন।"
+          : "AI key সেট নেই, তবে বাজেট/ক্যাটাগরি অনুযায়ী নিচের লিস্টিংগুলো দেখতে পারেন।",
+        recommendations: isFaq ? [] : recommendations,
+        suggestedCategories: categoryNames.slice(0, 6),
+      });
+    }
+
+    const historyBlock = safeHistory.length
+      ? safeHistory
+          .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text}`)
+          .join("\n")
+      : "None";
+
+    const prompt = `You are Bechedaw Assistant, the official shopping assistant for Bechedaw.com.
+Reply clearly and concisely in the user's language (Bangla, Banglish, or English).
+
+STRICT GROUNDING RULES:
+- Never invent listings, prices, stock availability, sellers, or URLs.
+- Only recommend items present in Available listings JSON. If no exact match exists, say so honestly and suggest closest categories or budget adjustments.
+- For platform questions, use these facts:
+  * Valid listing conditions: new, like-new, used, refurbished.
+  * Buying: browse listings, check condition & location, place order, complete checkout.
+  * Selling: apply as a seller, get admin approval, create listings (pending admin review).
+  * Payments & Refunds: online payments are tracked per order; refunds (when eligible) are handled via order/admin review.
+  * Reviews: buyers can leave ratings and reviews on listings; abusive reviews can be moderated by admins.
+
+Recent conversation:
+${historyBlock}
+
 User query: ${message.trim()}
 Budget BDT: ${effectiveBudget || "any"}
+Available categories: ${JSON.stringify(categoryNames)}
 Available listings JSON: ${JSON.stringify(safeContext)}`;
 
     const response = await ai.models.generateContent({
@@ -217,8 +281,11 @@ Available listings JSON: ${JSON.stringify(safeContext)}`;
     });
 
     return res.json({
-      reply: response.text?.trim() || "",
+      reply:
+        response.text?.trim() ||
+        "এই মুহূর্তে উত্তর তৈরি করা যায়নি, অনুগ্রহ করে আবার চেষ্টা করুন।",
       recommendations,
+      suggestedCategories: categoryNames.slice(0, 6),
     });
   } catch (err) {
     next(err);

@@ -127,21 +127,33 @@ export async function getSellerStats(sellerId) {
 
 export async function getAdminStats() {
   const [
-    userCounts,
+    userAgg,
+    sellerAppAgg,
     listingStatusDist,
     popularCategories,
     orderStats,
     monthlyTrends,
-    pendingSellerApps,
+    monthlyListingTrends,
   ] = await Promise.all([
     User.aggregate([
       {
+        $facet: {
+          byRole: [
+            { $group: { _id: "$role", count: { $sum: 1 } } },
+            { $project: { _id: 0, role: "$_id", count: 1 } },
+          ],
+          total: [{ $count: "totalUsers" }],
+        },
+      },
+    ]),
+    SellerApplication.aggregate([
+      {
         $group: {
-          _id: "$role",
+          _id: "$status",
           count: { $sum: 1 },
         },
       },
-      { $project: { _id: 0, role: "$_id", count: 1 } },
+      { $project: { _id: 0, status: "$_id", count: 1 } },
     ]),
     Listing.aggregate([
       { $group: { _id: "$status", count: { $sum: 1 } } },
@@ -209,19 +221,67 @@ export async function getAdminStats() {
         },
       },
     ]),
-    SellerApplication.countDocuments({ status: "pending" }),
+    Listing.aggregate([
+      {
+        $group: {
+          _id: {
+            year: { $year: "$createdAt" },
+            month: { $month: "$createdAt" },
+          },
+          listings: { $sum: 1 },
+        },
+      },
+      { $sort: { "_id.year": 1, "_id.month": 1 } },
+      {
+        $project: {
+          _id: 0,
+          year: "$_id.year",
+          month: "$_id.month",
+          listings: 1,
+        },
+      },
+    ]),
   ]);
+
+  const userCounts = userAgg?.[0]?.byRole || [];
+  const totalUsers = userAgg?.[0]?.total?.[0]?.totalUsers || 0;
+
+  const pendingSellers =
+    sellerAppAgg.find((s) => s.status === "pending")?.count || 0;
+  const approvedSellers =
+    sellerAppAgg.find((s) => s.status === "approved")?.count || 0;
+
+  const listingMap = Object.fromEntries(
+    listingStatusDist.map((item) => [item.status, item.count])
+  );
+  const totalListings = listingStatusDist.reduce(
+    (sum, item) => sum + (item.count || 0),
+    0
+  );
 
   const orderSummary = orderStats[0] || { totalOrders: 0, totalRevenue: 0 };
 
   return {
+    totalUsers,
     userCounts,
+    sellerSummary: {
+      pending: pendingSellers,
+      approved: approvedSellers,
+      total: pendingSellers + approvedSellers,
+    },
+    listingSummary: {
+      total: totalListings,
+      active: listingMap.active || listingMap.approved || 0,
+      pending: listingMap.pending || 0,
+      sold: listingMap.sold || 0,
+    },
     listingStatusDist,
     popularCategories,
     orderSummary,
     totalRevenue: orderSummary.totalRevenue || 0,
     monthlyTrends,
-    pendingSellerApps,
-    pendingSellers: pendingSellerApps,
+    monthlyListingTrends,
+    pendingSellerApps: pendingSellers,
+    pendingSellers,
   };
 }

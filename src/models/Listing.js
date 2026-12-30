@@ -24,6 +24,8 @@ const listingSchema = new mongoose.Schema(
       type: String,
       enum: ["new", "like-new", "used", "refurbished"],
       default: "new",
+      trim: true,
+      lowercase: true,
     },
     stock: { type: Number, default: 1, min: 0 },
     views: { type: Number, default: 0, min: 0 },
